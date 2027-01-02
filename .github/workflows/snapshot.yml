@@ -1,0 +1,90 @@
+name: Atualizar snapshot.jpg
+
+on:
+  push:
+    paths:
+      - 'raw_snapshot.jpg'
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Instalar ffmpeg, jq e fontes
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg jq fonts-dejavu-core
+
+      - name: Gerar snapshot.jpg 16:9 com painel meteorológico
+        env:
+          TZ: Europe/Lisbon
+        run: |
+          DATA_HORA="$(date '+%d-%m-%Y %H:%M')"
+          JSON=$(curl -s "https://api.weather.com/v2/pws/observations/current?stationId=ISOBREIR3&format=json&units=e&apiKey=9980e88c4b6f437280e88c4b6f4372c2")
+
+          TEMP_F=$(echo "$JSON" | jq -r '.observations[0].imperial.temp // empty')
+          HUM=$(echo "$JSON" | jq -r '.observations[0].humidity // "N/D"')
+          VENTO_MPH=$(echo "$JSON" | jq -r '.observations[0].imperial.windSpeed // "0"')
+          CHUVA_IN=$(echo "$JSON" | jq -r '.observations[0].imperial.precipTotal // "0"')
+          GRAUS=$(echo "$JSON" | jq -r '.observations[0].winddir // empty')
+
+          TEMP_VAL=$(awk -v f="$TEMP_F" 'BEGIN { if (f == "") print ""; else printf "%.1f", (f - 32) * 5 / 9 }')
+          TEMP_C=$(awk -v t="$TEMP_VAL" 'BEGIN { if (t == "") print "N/D"; else print t "°C" }')
+          VENTO_KMH=$(awk -v m="$VENTO_MPH" 'BEGIN { printf "%.1f", m * 1.60934 }')
+          CHUVA_MM=$(awk -v i="$CHUVA_IN" 'BEGIN { printf "%.1f", i * 25.4 }')
+
+          TEMP_COLOR=$(awk -v t="$TEMP_VAL" 'BEGIN {
+            if (t == "") { print "#FFFFFF"; exit }
+            # Pontos: <=0 (Azul claro), 10 (Verde), 20 (Amarelo), 30 (Vermelho), >=38 (Magenta)
+            pts[1]=0;  r[1]=79;  g[1]=195; b[1]=247
+            pts[2]=10; r[2]=0;   g[2]=230; b[2]=118
+            pts[3]=20; r[3]=255; g[3]=214; b[3]=0
+            pts[4]=30; r[4]=255; g[4]=82;  b[4]=82
+            pts[5]=38; r[5]=224; g[5]=64;  b[5]=251
+
+            if (t <= pts[1]) {
+              printf "#%02X%02X%02X", r[1], g[1], b[1]; exit
+            }
+            if (t >= pts[5]) {
+              printf "#%02X%02X%02X", r[5], g[5], b[5]; exit
+            }
+            for (i = 1; i < 5; i++) {
+              if (t >= pts[i] && t <= pts[i+1]) {
+                ratio = (t - pts[i]) / (pts[i+1] - pts[i])
+                rr = int(r[i] + ratio * (r[i+1] - r[i]))
+                gg = int(g[i] + ratio * (g[i+1] - g[i]))
+                bb = int(b[i] + ratio * (b[i+1] - b[i]))
+                printf "#%02X%02X%02X", rr, gg, bb
+                exit
+              }
+            }
+          }')
+
+          DIR=$(awk -v g="$GRAUS" 'BEGIN {
+            if (g == "") { print ""; exit }
+            split("N NE E SE S SW W NW", d, " ")
+            idx = int(((g + 22.5) % 360) / 45) + 1
+            print d[idx]
+          }')
+
+          printf "%s" "PUCARIÇO, S. FORMOSA" > titulo.txt
+          printf "%s" "$DATA_HORA" > data.txt
+          printf "%s" "$TEMP_C" > temp.txt
+          printf "%s" "Hum: ${HUM}%  |  Vento: ${VENTO_KMH} km/h ${DIR}" > vento.txt
+          printf "%s" "Chuva: ${CHUVA_MM} mm" > chuva.txt
+
+          ffmpeg -y -i raw_snapshot.jpg -vf "transpose=2,scale=1280:-1,crop=1280:720:(iw-1280)/2:ih-720,drawbox=x=20:y=ih-185:w=340:h=158:color=black@0.45:t=fill,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:textfile='titulo.txt':fontcolor=white:fontsize=20:x=36:y=h-170,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:textfile='data.txt':fontcolor=white@0.85:fontsize=17:x=36:y=h-142,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf:textfile='temp.txt':fontcolor=${TEMP_COLOR}:fontsize=34:x=36:y=h-112,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:textfile='vento.txt':expansion=none:fontcolor=white:fontsize=18:x=36:y=h-72,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:textfile='chuva.txt':fontcolor=#4FC3F7:fontsize=18:x=36:y=h-48" -q:v 2 -update 1 snapshot.jpg
+
+      - name: Guardar snapshot.jpg no repositório
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add snapshot.jpg
+          git commit --amend --no-edit --date="$(date -R)" || git commit -m "Atualizar snapshot.jpg"
+          git push --force origin HEAD
